@@ -22,7 +22,7 @@ Every design decision, the alternatives I considered, why I chose what I did, an
 
 **Alternatives:** Rebuild all four instruments (drums, bass, guitar, keys) like the first version.
 
-**Why:** *[Your reason in your own words]*
+**Why:** It isolates for one type of sound and motion, so when I test how much help is too much, I know the results come from that one interaction and not from four different ones mixed together.
 
 ---
 
@@ -42,7 +42,7 @@ Every design decision, the alternatives I considered, why I chose what I did, an
 
 **Decision:** v1 is a cylinder that can be hit and produce a sound. No beat snapping, no backing band, no help.
 
-**Why:** *[Your reason in your own words]*
+**Why:** It makes it easier to build and isolate necessary components, such as depth of sound, before layering multiple drums and cymbals.
 
 **Test results:** *[Add after testing: what players did and said]*
 
