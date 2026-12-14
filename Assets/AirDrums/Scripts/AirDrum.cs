@@ -23,7 +23,7 @@ namespace AirDrums
     {
         [Header("Hit detection (speeds are in webcam-image heights per second)")]
         [Tooltip("The hand must move down at least this fast to count as a swing.")]
-        public float minDownSpeed = 1.2f;
+        public float minDownSpeed = 0.6f;
 
         [Tooltip("A swing this fast or faster counts as the hardest possible hit.")]
         public float hardestHitSpeed = 4f;
@@ -36,7 +36,7 @@ namespace AirDrums
 
         [Header("Drum")]
         [Tooltip("How much of the webcam image's width counts as 'over the drum' (centered).")]
-        [Range(0.1f, 1f)] public float drumWidth = 0.5f;
+        [Range(0.1f, 1f)] public float drumWidth = 2.0f;
 
         [Tooltip("Harder hits play louder.")]
         public bool hitStrengthControlsVolume = true;
@@ -101,7 +101,15 @@ namespace AirDrums
         {
             if (!s.tracked)
             {
-                // Hand left the camera: forget its motion so the jump back in isn't read as a swing.
+                // Fast swings blur or leave the frame, so the webcam loses the hand right at the hit.
+                // If the hand vanishes mid-swing, count it as a hit instead of throwing it away.
+                if (hand.swinging && Mathf.Abs(hand.x - 0.5f) <= drumWidth * 0.5f)
+                {
+                    float strength = Mathf.InverseLerp(minDownSpeed, hardestHitSpeed, hand.peak);
+                    PlayHit(strength);
+                    hand.lastHitTime = s.time;
+                }
+                // Then forget its motion so the jump back in isn't read as a new swing.
                 hand.tracked = hand.hasPrevious = hand.swinging = false;
                 return;
             }
