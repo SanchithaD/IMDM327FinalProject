@@ -1,4 +1,8 @@
-// Air Drums — AirDrum (v1: one drum, motion-based hit, no help)
+// Air Drums — AirDrum
+//   v1:   one drum, motion-based hit, no help
+//   v1.1: count a hit when tracking drops mid-swing
+//   v2:   optional backing beat (kick + hi-hat) that leaves a gap on beats 2 and 4
+//         for the player's snare. Turn "Backing Beat" on/off to compare v1 and v2.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drum, the hand markers, and the sound itself, and reads hands from
@@ -36,13 +40,22 @@ namespace AirDrums
 
         [Header("Drum")]
         [Tooltip("How much of the webcam image's width counts as 'over the drum' (centered).")]
-        [Range(0.1f, 1f)] public float drumWidth = 2.0f;
+        [Range(0.1f, 1f)] public float drumWidth = 0.9f;
 
         [Tooltip("Harder hits play louder.")]
         public bool hitStrengthControlsVolume = true;
 
-        [Tooltip("Optional: drag a drum sample here. If empty, a drum sound is generated in code.")]
+        [Tooltip("Optional: drag a drum sample here. If empty, a snare sound is generated in code.")]
         public AudioClip drumClip;
+
+        [Header("v2: Backing beat")]
+        [Tooltip("On = v2 (a band plays with you). Off = v1 (just you).")]
+        public bool backingBeat = false;
+
+        [Tooltip("Tempo of the backing beat, in beats per minute.")]
+        public float bpm = 100f;
+
+        [Range(0f, 1f)] public float backingVolume = 0.6f;
 
         // Where the webcam image is drawn in the 3D scene (meters)
         const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f, DrumHeight = 0.8f;
@@ -66,12 +79,30 @@ namespace AirDrums
         float lastStrength;
         float lastPacketRealtime = -10f;
 
+        // Backing beat
+        AudioClip kickClip, hiHatClip;
+        AudioSource[] backingSources;
+        int nextBackingSource;
+        double nextStepTime;   // when the next eighth note plays (audio clock, seconds)
+        int step;              // 0..7 = which eighth note of the bar
+        bool backingWasOn;
+
         void Start()
         {
             receiver = GetComponent<HandReceiver>();
             audioSource = gameObject.AddComponent<AudioSource>();
             audioSource.playOnAwake = false;
-            if (drumClip == null) drumClip = MakeDrumSound();
+            if (drumClip == null) drumClip = MakeSnareSound();
+
+            kickClip = MakeKickSound();
+            hiHatClip = MakeHiHatSound();
+            backingSources = new AudioSource[8];
+            for (int i = 0; i < backingSources.Length; i++)
+            {
+                backingSources[i] = gameObject.AddComponent<AudioSource>();
+                backingSources[i].playOnAwake = false;
+            }
+
             BuildScene();
         }
 
@@ -87,6 +118,7 @@ namespace AirDrums
 
             MoveMarker(left);
             MoveMarker(right);
+            RunBackingBeat();
 
             // Drum flashes and squashes on a hit, then settles back.
             flash = Mathf.MoveTowards(flash, 0f, Time.deltaTime * 4f);
@@ -179,6 +211,60 @@ namespace AirDrums
             lastStrength = strength;
         }
 
+        // ---------------- v2: Backing beat ----------------
+        //
+        // A basic rock beat counted in eighth notes (8 steps per bar):
+        //   step:     0   1   2   3   4   5   6   7
+        //   beat:     1   &   2   &   3   &   4   &
+        //   hi-hat:   x   x   x   x   x   x   x   x
+        //   kick:     x               x
+        //   snare:            YOU             YOU      <- the gap the player fills
+        //
+        // Sounds are scheduled slightly ahead on Unity's audio clock (PlayScheduled),
+        // so the beat stays steady even if a Unity frame is late.
+
+        void RunBackingBeat()
+        {
+            if (!backingBeat)
+            {
+                backingWasOn = false;
+                return;
+            }
+
+            double now = AudioSettings.dspTime;
+            if (!backingWasOn)
+            {
+                // Just switched on: start a new bar shortly from now.
+                nextStepTime = now + 0.1;
+                step = 0;
+                backingWasOn = true;
+            }
+
+            double stepLength = 60.0 / bpm / 2.0;   // one eighth note, in seconds
+            const double lookAhead = 0.1;            // schedule anything due in the next 0.1 s
+
+            while (nextStepTime < now + lookAhead)
+            {
+                bool onTheBeat = step % 2 == 0;
+                ScheduleBacking(hiHatClip, nextStepTime, backingVolume * (onTheBeat ? 0.5f : 0.3f));
+                if (step == 0 || step == 4)          // beats 1 and 3
+                    ScheduleBacking(kickClip, nextStepTime, backingVolume);
+
+                nextStepTime += stepLength;
+                step = (step + 1) % 8;
+            }
+        }
+
+        void ScheduleBacking(AudioClip clip, double time, float volume)
+        {
+            // Rotate through several AudioSources so a new sound never cuts off one still playing.
+            AudioSource source = backingSources[nextBackingSource];
+            nextBackingSource = (nextBackingSource + 1) % backingSources.Length;
+            source.clip = clip;
+            source.volume = volume;
+            source.PlayScheduled(time);
+        }
+
         // ---------------- Scene ----------------
 
         void BuildScene()
@@ -239,25 +325,68 @@ namespace AirDrums
             return m;
         }
 
-        // A short drum hit made from scratch: a low tone that drops in pitch (the body
-        // of the drum) plus a quick burst of noise (the attack of the stick).
-        static AudioClip MakeDrumSound()
+        // ---------------- Drum sounds, made from scratch ----------------
+
+        // The player's drum: a snare. A short tone (the drum's body) plus a burst of
+        // noise (the snare wires) that rattles a bit longer.
+        static AudioClip MakeSnareSound()
         {
             int rate = AudioSettings.outputSampleRate;
-            int length = (int)(rate * 0.5f);
+            int length = (int)(rate * 0.35f);
             float[] data = new float[length];
             var random = new System.Random(1);
             double phase = 0;
             for (int i = 0; i < length; i++)
             {
                 float t = i / (float)rate;
-                float pitch = 70f + 110f * Mathf.Exp(-t * 30f);
+                float pitch = 180f + 60f * Mathf.Exp(-t * 40f);
                 phase += 2.0 * Mathf.PI * pitch / rate;
-                float body = Mathf.Sin((float)phase) * Mathf.Exp(-t * 10f);
-                float attack = (float)(random.NextDouble() * 2.0 - 1.0) * Mathf.Exp(-t * 40f) * 0.5f;
-                data[i] = (body + attack) * 0.8f;
+                float body = Mathf.Sin((float)phase) * Mathf.Exp(-t * 25f) * 0.6f;
+                float wires = (float)(random.NextDouble() * 2.0 - 1.0) * Mathf.Exp(-t * 14f) * 0.7f;
+                data[i] = (body + wires) * 0.8f;
             }
-            AudioClip clip = AudioClip.Create("AirDrum", length, 1, rate, false);
+            return MakeClip("Snare", data, rate);
+        }
+
+        // Backing kick: a low tone that drops quickly in pitch ("boom").
+        static AudioClip MakeKickSound()
+        {
+            int rate = AudioSettings.outputSampleRate;
+            int length = (int)(rate * 0.4f);
+            float[] data = new float[length];
+            double phase = 0;
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                float pitch = 50f + 100f * Mathf.Exp(-t * 35f);
+                phase += 2.0 * Mathf.PI * pitch / rate;
+                data[i] = Mathf.Sin((float)phase) * Mathf.Exp(-t * 9f) * 0.9f;
+            }
+            return MakeClip("Kick", data, rate);
+        }
+
+        // Backing hi-hat: very short, bright noise ("tss").
+        static AudioClip MakeHiHatSound()
+        {
+            int rate = AudioSettings.outputSampleRate;
+            int length = (int)(rate * 0.08f);
+            float[] data = new float[length];
+            var random = new System.Random(2);
+            float previous = 0f;
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                float noise = (float)(random.NextDouble() * 2.0 - 1.0);
+                float bright = noise - previous;   // keeps only the high, hissy part of the noise
+                previous = noise;
+                data[i] = bright * Mathf.Exp(-t * 60f) * 0.35f;
+            }
+            return MakeClip("HiHat", data, rate);
+        }
+
+        static AudioClip MakeClip(string name, float[] data, int rate)
+        {
+            AudioClip clip = AudioClip.Create(name, data.Length, 1, rate, false);
             clip.SetData(data, 0);
             return clip;
         }
@@ -268,7 +397,7 @@ namespace AirDrums
         {
             bool connected = Time.realtimeSinceStartup - lastPacketRealtime < 1f;
             string status = connected
-                ? $"Hits: {hitCount}    Last hit strength: {lastStrength:0.00}"
+                ? $"{(backingBeat ? "v2 (backing beat)" : "v1 (just you)")}    Hits: {hitCount}    Last hit strength: {lastStrength:0.00}"
                 : "Waiting for hand_tracker.py ... (run: python3 HandTracker/hand_tracker.py)";
             GUI.Label(new Rect(12, 12, 700, 24), status);
             if (connected)
