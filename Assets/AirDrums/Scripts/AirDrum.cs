@@ -2,10 +2,12 @@
 //   v1:   one drum, motion-based hit, no help
 //   v1.1: count a hit when tracking drops mid-swing
 //   v2:   optional backing beat (kick + hi-hat) that leaves a gap on beats 2 and 4
-//         for the player's snare. Turn "Backing Beat" on/off to compare v1 and v2.
+//         for the player's snare. Turn "Backing Beat" on/off to compare.
+//   v3:   optional drum kit: drums spread left to right, crash cymbal far right and
+//         higher. Turn "Drum Kit" on/off to compare against the single drum.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
-// It builds the drum, the hand markers, and the sound itself, and reads hands from
+// It builds the drums, the hand markers, and the sounds itself, and reads hands from
 // HandReceiver (added automatically). Run HandTracker/hand_tracker.py at the same time.
 //
 // HOW A HIT IS DETECTED (motion-based, see DESIGN_LOG.md):
@@ -14,10 +16,9 @@
 //   3. When the speed suddenly drops below stopFraction x peak -> the hand "hit" something
 //      (this is the moment your hand stops in the air, like hitting an invisible drumhead)
 //   4. The peak speed decides how hard the hit was
-//
-// v1 gives the player no help: the sound plays the moment you hit, and only if your
-// hand is over the drum.
+//   5. WHERE the hand stopped decides which drum was hit
 
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace AirDrums
@@ -38,18 +39,15 @@ namespace AirDrums
         [Tooltip("Minimum time between two hits from the same hand (seconds), so one swing can't count twice.")]
         public float cooldown = 0.12f;
 
-        [Header("Drum")]
+        [Header("Single drum (v1/v2)")]
         [Tooltip("How much of the webcam image's width counts as 'over the drum' (centered).")]
         [Range(0.1f, 1f)] public float drumWidth = 0.9f;
 
         [Tooltip("Harder hits play louder.")]
         public bool hitStrengthControlsVolume = true;
 
-        [Tooltip("Optional: drag a drum sample here. If empty, a snare sound is generated in code.")]
-        public AudioClip drumClip;
-
         [Header("v2: Backing beat")]
-        [Tooltip("On = v2 (a band plays with you). Off = v1 (just you).")]
+        [Tooltip("On = a band plays with you, leaving beats 2 and 4 for your snare. Off = just you.")]
         public bool backingBeat = false;
 
         [Tooltip("Tempo of the backing beat, in beats per minute.")]
@@ -57,8 +55,32 @@ namespace AirDrums
 
         [Range(0f, 1f)] public float backingVolume = 0.6f;
 
+        [Header("v3: Drum kit")]
+        [Tooltip("On = several drums left to right plus a crash cymbal. Off = one snare in the middle.")]
+        public bool drumKit = true;
+
+        [Tooltip("The crash cymbal only counts if your hand stops above this height (0 = bottom of the camera, 1 = top).")]
+        [Range(0f, 1f)] public float crashMinHeight = 0.5f;
+
         // Where the webcam image is drawn in the 3D scene (meters)
-        const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f, DrumHeight = 0.8f;
+        const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f;
+
+        // One drum or cymbal: which part of the camera image it covers, and how it looks and sounds.
+        class Drum
+        {
+            public string name;
+            public float xMin, xMax;      // left/right range in the camera image (0..1)
+            public float yMin;            // hand must stop above this height (0 = anywhere)
+            public float height;          // where it's drawn, 0..1 of the camera image
+            public float diameter, thickness;
+            public Color color;
+            public AudioClip clip;
+            public Transform transform;
+            public Material material;
+            public float flash;
+
+            public bool Contains(float x, float y) => x >= xMin && x <= xMax && y >= yMin;
+        }
 
         class Hand
         {
@@ -71,12 +93,11 @@ namespace AirDrums
         HandReceiver receiver;
         AudioSource audioSource;
         Hand left, right;
-        Transform drum;
-        Material drumMaterial;
-        Color drumColor = new Color(0.85f, 0.15f, 0.2f);
-        float flash;
+        Drum singleDrum;                          // v1/v2
+        readonly List<Drum> kit = new List<Drum>(); // v3, checked in order (cymbal first)
         int hitCount;
         float lastStrength;
+        string lastDrumName = "-";
         float lastPacketRealtime = -10f;
 
         // Backing beat
@@ -92,7 +113,6 @@ namespace AirDrums
             receiver = GetComponent<HandReceiver>();
             audioSource = gameObject.AddComponent<AudioSource>();
             audioSource.playOnAwake = false;
-            if (drumClip == null) drumClip = MakeSnareSound();
 
             kickClip = MakeKickSound();
             hiHatClip = MakeHiHatSound();
@@ -120,14 +140,20 @@ namespace AirDrums
             MoveMarker(right);
             RunBackingBeat();
 
-            // Drum flashes and squashes on a hit, then settles back.
-            flash = Mathf.MoveTowards(flash, 0f, Time.deltaTime * 4f);
-            drumMaterial.color = Color.Lerp(drumColor, Color.white, flash * 0.8f);
-            float squash = 1f - 0.35f * flash;
-            drum.localScale = new Vector3(DrumDiameter, 0.08f * squash, DrumDiameter);
-        }
+            // Show the single drum OR the kit, depending on the checkbox.
+            singleDrum.transform.gameObject.SetActive(!drumKit);
+            foreach (Drum d in kit) d.transform.gameObject.SetActive(drumKit);
 
-        float DrumDiameter => drumWidth * AreaWidth;
+            // The single drum follows the Drum Width slider.
+            singleDrum.xMin = 0.5f - drumWidth * 0.5f;
+            singleDrum.xMax = 0.5f + drumWidth * 0.5f;
+            singleDrum.diameter = drumWidth * AreaWidth;
+
+            kit[0].yMin = crashMinHeight;   // the crash follows the Crash Min Height slider
+
+            AnimateDrum(singleDrum);
+            foreach (Drum d in kit) AnimateDrum(d);
+        }
 
         void ProcessSample(Hand hand, HandSample s)
         {
@@ -135,10 +161,10 @@ namespace AirDrums
             {
                 // Fast swings blur or leave the frame, so the webcam loses the hand right at the hit.
                 // If the hand vanishes mid-swing, count it as a hit instead of throwing it away.
-                if (hand.swinging && Mathf.Abs(hand.x - 0.5f) <= drumWidth * 0.5f)
+                if (hand.swinging)
                 {
-                    float strength = Mathf.InverseLerp(minDownSpeed, hardestHitSpeed, hand.peak);
-                    PlayHit(strength);
+                    Drum d = DrumAt(hand.x, hand.y);
+                    if (d != null) PlayHit(d, Strength(hand.peak));
                     hand.lastHitTime = s.time;
                 }
                 // Then forget its motion so the jump back in isn't read as a new swing.
@@ -193,22 +219,31 @@ namespace AirDrums
                 hand.swinging = false;
                 hand.lastHitTime = time;
 
-                if (Mathf.Abs(hand.x - 0.5f) <= drumWidth * 0.5f)   // only if the hand is over the drum
-                {
-                    // Step 4: how hard was it? 0 = barely a swing, 1 = hardest hit
-                    float strength = Mathf.InverseLerp(minDownSpeed, hardestHitSpeed, hand.peak);
-                    PlayHit(strength);
-                }
+                // Step 5: where the hand stopped decides which drum it hit (if any).
+                Drum d = DrumAt(hand.x, hand.y);
+                if (d != null) PlayHit(d, Strength(hand.peak));   // Step 4: how hard
             }
         }
 
-        void PlayHit(float strength)
+        // 0 = barely a swing, 1 = hardest hit
+        float Strength(float peakSpeed) => Mathf.InverseLerp(minDownSpeed, hardestHitSpeed, peakSpeed);
+
+        Drum DrumAt(float x, float y)
+        {
+            if (!drumKit) return singleDrum.Contains(x, y) ? singleDrum : null;
+            foreach (Drum d in kit)
+                if (d.Contains(x, y)) return d;   // cymbal is first, so a high hit on the right crashes
+            return null;
+        }
+
+        void PlayHit(Drum drum, float strength)
         {
             float volume = hitStrengthControlsVolume ? Mathf.Lerp(0.25f, 1f, strength) : 1f;
-            audioSource.PlayOneShot(drumClip, volume);
-            flash = Mathf.Max(flash, 0.4f + 0.6f * strength);
+            audioSource.PlayOneShot(drum.clip, volume);
+            drum.flash = Mathf.Max(drum.flash, 0.4f + 0.6f * strength);
             hitCount++;
             lastStrength = strength;
+            lastDrumName = drum.name;
         }
 
         // ---------------- v2: Backing beat ----------------
@@ -286,15 +321,66 @@ namespace AirDrums
                 light.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
             }
 
-            drum = GameObject.CreatePrimitive(PrimitiveType.Cylinder).transform;
-            drum.name = "Drum";
-            Destroy(drum.GetComponent<Collider>());   // hits come from motion, not collisions
-            drum.position = new Vector3(0f, DrumHeight, 0f);
-            drumMaterial = MakeMaterial(drumColor);
-            drum.GetComponent<Renderer>().material = drumMaterial;
+            AudioClip snare = MakeSnareSound();
+
+            // v1/v2: one snare in the middle.
+            singleDrum = MakeDrum(new Drum
+            {
+                name = "Snare", xMin = 0.05f, xMax = 0.95f, height = 0.33f,
+                diameter = drumWidth * AreaWidth, thickness = 0.08f,
+                color = new Color(0.85f, 0.15f, 0.2f), clip = snare,
+            });
+
+            // v3: the kit, left to right. The crash is listed FIRST so that a high hit on the
+            // far right counts as the cymbal; a low hit there falls through to the floor tom.
+            kit.Add(MakeDrum(new Drum
+            {
+                name = "Crash", xMin = 0.75f, xMax = 1.00f, yMin = crashMinHeight, height = 0.62f,
+                diameter = 0.42f, thickness = 0.015f,
+                color = new Color(0.95f, 0.75f, 0.2f), clip = MakeCrashSound(),
+            }));
+            kit.Add(MakeDrum(new Drum
+            {
+                name = "High Tom", xMin = 0.00f, xMax = 0.33f, height = 0.38f,
+                diameter = 0.36f, thickness = 0.12f,
+                color = new Color(0.2f, 0.45f, 0.9f), clip = MakeTomSound(210f, 150f, "HighTom"),
+            }));
+            kit.Add(MakeDrum(new Drum
+            {
+                name = "Snare", xMin = 0.33f, xMax = 0.62f, height = 0.33f,
+                diameter = 0.38f, thickness = 0.08f,
+                color = new Color(0.85f, 0.15f, 0.2f), clip = snare,
+            }));
+            kit.Add(MakeDrum(new Drum
+            {
+                name = "Floor Tom", xMin = 0.62f, xMax = 1.00f, height = 0.28f,
+                diameter = 0.44f, thickness = 0.18f,
+                color = new Color(0.3f, 0.75f, 0.35f), clip = MakeTomSound(110f, 75f, "FloorTom"),
+            }));
 
             left = new Hand { marker = MakeMarker("Left Hand", new Color(1f, 0.3f, 1f)) };
             right = new Hand { marker = MakeMarker("Right Hand", new Color(0.2f, 1f, 1f)) };
+        }
+
+        Drum MakeDrum(Drum d)
+        {
+            d.transform = GameObject.CreatePrimitive(PrimitiveType.Cylinder).transform;
+            d.transform.name = d.name;
+            Destroy(d.transform.GetComponent<Collider>());   // hits come from motion, not collisions
+            d.material = MakeMaterial(d.color);
+            d.transform.GetComponent<Renderer>().material = d.material;
+            float centerX = (d.xMin + d.xMax) * 0.5f;
+            d.transform.position = new Vector3((centerX - 0.5f) * AreaWidth, AreaBottom + d.height * AreaHeight, 0f);
+            return d;
+        }
+
+        void AnimateDrum(Drum d)
+        {
+            // Flash and squash on a hit, then settle back.
+            d.flash = Mathf.MoveTowards(d.flash, 0f, Time.deltaTime * 4f);
+            d.material.color = Color.Lerp(d.color, Color.white, d.flash * 0.8f);
+            float squash = 1f - 0.35f * d.flash;
+            d.transform.localScale = new Vector3(d.diameter, d.thickness * squash, d.diameter);
         }
 
         Transform MakeMarker(string name, Color color)
@@ -312,8 +398,7 @@ namespace AirDrums
         {
             hand.marker.gameObject.SetActive(hand.tracked);
             if (!hand.tracked) return;
-            Vector3 target = new Vector3((hand.x - 0.5f) * AreaWidth, AreaBottom + hand.y * AreaHeight, 0f);
-            hand.marker.position = target;
+            hand.marker.position = new Vector3((hand.x - 0.5f) * AreaWidth, AreaBottom + hand.y * AreaHeight, 0f);
         }
 
         static Material MakeMaterial(Color color)
@@ -327,8 +412,7 @@ namespace AirDrums
 
         // ---------------- Drum sounds, made from scratch ----------------
 
-        // The player's drum: a snare. A short tone (the drum's body) plus a burst of
-        // noise (the snare wires) that rattles a bit longer.
+        // Snare: a short tone (the drum's body) plus a burst of noise (the snare wires).
         static AudioClip MakeSnareSound()
         {
             int rate = AudioSettings.outputSampleRate;
@@ -346,6 +430,47 @@ namespace AirDrums
                 data[i] = (body + wires) * 0.8f;
             }
             return MakeClip("Snare", data, rate);
+        }
+
+        // Toms: a tone that slides down from startPitch to endPitch, with a little stick noise.
+        // A high tom is a higher, shorter version of a floor tom.
+        static AudioClip MakeTomSound(float startPitch, float endPitch, string name)
+        {
+            int rate = AudioSettings.outputSampleRate;
+            int length = (int)(rate * 0.6f);
+            float[] data = new float[length];
+            var random = new System.Random(3);
+            double phase = 0;
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                float pitch = endPitch + (startPitch - endPitch) * Mathf.Exp(-t * 12f);
+                phase += 2.0 * Mathf.PI * pitch / rate;
+                float body = Mathf.Sin((float)phase) * Mathf.Exp(-t * 7f);
+                float stick = (float)(random.NextDouble() * 2.0 - 1.0) * Mathf.Exp(-t * 60f) * 0.3f;
+                data[i] = (body + stick) * 0.8f;
+            }
+            return MakeClip(name, data, rate);
+        }
+
+        // Crash cymbal: long, bright, shimmering noise that fades slowly.
+        static AudioClip MakeCrashSound()
+        {
+            int rate = AudioSettings.outputSampleRate;
+            int length = (int)(rate * 1.8f);
+            float[] data = new float[length];
+            var random = new System.Random(4);
+            float previous = 0f;
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                float noise = (float)(random.NextDouble() * 2.0 - 1.0);
+                float bright = noise - previous * 0.7f;   // tilt the noise toward high frequencies
+                previous = noise;
+                float shimmer = 1f + 0.15f * Mathf.Sin(t * 2f * Mathf.PI * 6f);
+                data[i] = bright * Mathf.Exp(-t * 2.2f) * shimmer * 0.4f;
+            }
+            return MakeClip("Crash", data, rate);
         }
 
         // Backing kick: a low tone that drops quickly in pitch ("boom").
@@ -396,12 +521,13 @@ namespace AirDrums
         void OnGUI()
         {
             bool connected = Time.realtimeSinceStartup - lastPacketRealtime < 1f;
+            string mode = (drumKit ? "Drum kit" : "Single drum") + (backingBeat ? " + backing beat" : "");
             string status = connected
-                ? $"{(backingBeat ? "v2 (backing beat)" : "v1 (just you)")}    Hits: {hitCount}    Last hit strength: {lastStrength:0.00}"
-                : "Waiting for hand_tracker.py ... (run: python3 HandTracker/hand_tracker.py)";
-            GUI.Label(new Rect(12, 12, 700, 24), status);
+                ? $"{mode}    Hits: {hitCount}    Last: {lastDrumName} ({lastStrength:0.00})"
+                : "Waiting for hand_tracker.py ... (run: python HandTracker/hand_tracker.py)";
+            GUI.Label(new Rect(12, 12, 800, 24), status);
             if (connected)
-                GUI.Label(new Rect(12, 34, 700, 24),
+                GUI.Label(new Rect(12, 34, 800, 24),
                     $"Left: {(left.tracked ? $"speed {left.downSpeed:0.0}" : "not visible")}    " +
                     $"Right: {(right.tracked ? $"speed {right.downSpeed:0.0}" : "not visible")}");
         }
