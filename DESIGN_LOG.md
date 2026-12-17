@@ -47,3 +47,24 @@ Every design decision, the alternatives I considered, why I chose what I did, an
 **Test results:** *[Add after testing: what players did and said]*
 
 **What I'll change next:** *[Add after testing]*
+
+## v1.1 — count hits when tracking drops — Dec 14
+**Decision:** If the hand disappears mid-swing, count it as a hit.
+**Why:** Fast swings blur, so the webcam loses the hand right at the hit.
+**Test results:** It's a little better now.
+
+## v2 — backing beat — Dec 14
+**Decision:** A backing beat (kick + hi-hat) with a gap on beats 2 and 4 for the player's snare.
+**Why:** The beat should feel as if you're actually contributing to the overall song.
+Leaving a gap means giving space for the players beats.
+
+## v3 — drum kit — Dec 15
+**Decision:** Multiple drums positioned left and right, with the cymbal on the far right and higher.
+**Why:** When you're hitting air drums you hit in multiple directions, and a
+cymbal crash adds to the realism of a real drum set.
+**Test results:** v3 works.
+
+
+## v4a — keyboard — Dec 17
+**Decision:** A row of 8 flat rectangular keys that can be pressed and produce
+sound, one for each note of the scale. The player chooses a note by where they hit.
