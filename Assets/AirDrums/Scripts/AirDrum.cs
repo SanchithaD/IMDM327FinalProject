@@ -11,6 +11,10 @@
 //         that's currently playing, so random playing still fits the song.
 //   v4c:  the band carries the chords so you can hear them: a soft chord pad and a bass
 //         line, each with its own on/off switch (they play when Backing Beat is on).
+//   v4d:  the band plays the chords under the drums too.
+//   v5:   club stage styling: dark room with colored stage lights, lights that flash when
+//         you hit, and a crowd that bobs to the beat (more when you play). Each switchable.
+//   v5b:  player's view: the camera stands behind the instruments, looking out at the crowd.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drums, the hand markers, and the sounds itself, and reads hands from
@@ -27,6 +31,7 @@
 using System.Collections.Generic;
 using IMDM327.EDMBoids;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace AirDrums
 {
@@ -93,6 +98,19 @@ namespace AirDrums
         [Tooltip("The bass plays each chord's lowest note on every beat.")]
         public bool bassLine = true;
 
+        [Header("v5: Club stage")]
+        [Tooltip("Dark room with colored stage lights.")]
+        public bool stageLights = true;
+
+        [Tooltip("The stage lights flash when you hit something.")]
+        public bool lightsFlashOnHits = true;
+
+        [Tooltip("A crowd in front of the stage that bobs to the beat, more when you're playing.")]
+        public bool crowd = true;
+
+        [Tooltip("On = you're on stage behind the instruments, looking out at the crowd. Off = watching from the audience.")]
+        public bool playerView = true;
+
         // Where the webcam image is drawn in the 3D scene (meters)
         const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f;
 
@@ -137,6 +155,25 @@ namespace AirDrums
         double songStartTime;      // audio-clock time when bar 1 begins; chords and beat both count from here
         int lastBeat = -1;
 
+        // v5: club stage
+        Camera cam;
+        Light houseLight;                 // the scene's original light, dimmed on stage
+        float houseLightIntensity = 1f;
+        Color originalBackground;
+        CameraClearFlags originalClearFlags;
+        AmbientMode originalAmbientMode;
+        Color originalAmbientLight;
+        readonly List<Light> stageSpots = new List<Light>();
+        readonly List<float> spotBaseIntensity = new List<float>();
+        GameObject stageRoot, crowdRoot;
+        readonly List<Transform> crowdPeople = new List<Transform>();
+        readonly List<float> crowdBaseY = new List<float>();
+        readonly List<float> crowdOffset = new List<float>();
+        float lightPulse;                 // 0..1, jumps up on a hit and fades
+        float crowdEnergy;                // 0..1, rises as you play and slowly cools off
+        bool stageLightsApplied;
+        bool? playerViewApplied;
+
         // Backing beat
         AudioClip kickClip, hiHatClip;
         AudioSource[] backingSources;
@@ -171,6 +208,7 @@ namespace AirDrums
 
             songStartTime = AudioSettings.dspTime + 0.2;
             BuildScene();
+            BuildStage();
         }
 
         void Update()
@@ -212,6 +250,7 @@ namespace AirDrums
 
             AnimateDrum(singleDrum);
             foreach (Drum d in kit) AnimateDrum(d);
+            AnimateStage();
         }
 
         void ProcessSample(Hand hand, HandSample s)
@@ -309,6 +348,7 @@ namespace AirDrums
             float volume = hitStrengthControlsVolume ? Mathf.Lerp(0.25f, 1f, strength) : 1f;
             audioSource.PlayOneShot(drum.clip, volume);
             drum.flash = Mathf.Max(drum.flash, 0.4f + 0.6f * strength);
+            OnPlayerHit(strength);
             hitCount++;
             lastStrength = strength;
             lastDrumName = drum.name;
@@ -370,6 +410,7 @@ namespace AirDrums
             synth.PlayNote(note, velocity, FMMidiSynth.SynthRole.Lead, 0.4f);
 
             keys[key].flash = Mathf.Max(keys[key].flash, 0.4f + 0.6f * strength);
+            OnPlayerHit(strength);
             hitCount++;
             lastStrength = strength;
             lastDrumName = $"Key {key + 1} ({NoteName(note)})";
@@ -422,6 +463,172 @@ namespace AirDrums
             k.transform.GetComponent<Renderer>().material = k.material;
             float centerX = (k.xMin + k.xMax) * 0.5f;
             k.transform.position = new Vector3((centerX - 0.5f) * AreaWidth, AreaBottom + k.height * AreaHeight, 0f);
+        }
+
+        // ---------------- v5: Club stage ----------------
+
+        void BuildStage()
+        {
+            cam = Camera.main;
+            originalBackground = cam.backgroundColor;
+            originalClearFlags = cam.clearFlags;
+            originalAmbientMode = RenderSettings.ambientMode;
+            originalAmbientLight = RenderSettings.ambientLight;
+            foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None))
+                if (l.type == LightType.Directional) { houseLight = l; houseLightIntensity = l.intensity; break; }
+
+            stageRoot = new GameObject("Club Stage");
+
+            // The stage the player stands on (the instruments are at its front edge), the audience
+            // floor below it, and the club's far wall behind the crowd. The far wall glows a little
+            // so the crowd shows up as silhouettes against it.
+            MakeBox("Stage Floor", new Vector3(0f, 0.15f, -0.6f), new Vector3(4.5f, 0.3f, 2.4f), new Color(0.12f, 0.08f, 0.06f), stageRoot.transform);
+            MakeBox("Audience Floor", new Vector3(0f, -0.05f, 3f), new Vector3(9f, 0.1f, 5f), new Color(0.05f, 0.04f, 0.05f), stageRoot.transform);
+            Transform wall = MakeBox("Far Wall", new Vector3(0f, 2f, 5.5f), new Vector3(10f, 4f, 0.1f), new Color(0.05f, 0.03f, 0.08f), stageRoot.transform);
+            Material wallMaterial = wall.GetComponent<Renderer>().material;
+            wallMaterial.EnableKeyword("_EMISSION");
+            wallMaterial.SetColor("_EmissionColor", new Color(0.25f, 0.08f, 0.35f));
+
+            // Three colored spotlights above the stage, aimed at where the instruments are.
+            Color[] colors = { new Color(1f, 0.2f, 0.7f), new Color(0.2f, 0.8f, 1f), new Color(1f, 0.7f, 0.2f) };
+            float[] xs = { -0.8f, 0f, 0.8f };
+            for (int i = 0; i < 3; i++)
+            {
+                var spot = new GameObject($"Stage Light {i + 1}").AddComponent<Light>();
+                spot.transform.SetParent(stageRoot.transform);
+                spot.type = LightType.Spot;
+                spot.color = colors[i];
+                spot.range = 7f;
+                spot.spotAngle = 60f;
+                spot.intensity = 6f;
+                spot.transform.position = new Vector3(xs[i], 2.8f, -0.4f);
+                spot.transform.LookAt(new Vector3(xs[i] * 0.6f, 0.8f, 0.2f));
+                stageSpots.Add(spot);
+                spotBaseIntensity.Add(spot.intensity);
+            }
+
+            // The crowd: four rows of simple silhouettes out in the audience, past the instruments.
+            crowdRoot = new GameObject("Crowd");
+            var random = new System.Random(7);
+            Color silhouette = new Color(0.04f, 0.03f, 0.06f);
+            for (int row = 0; row < 4; row++)
+            {
+                float z = 1.6f + row * 0.55f;
+                int count = 8 + row * 2;
+                float spacing = 0.38f;
+                for (int i = 0; i < count; i++)
+                {
+                    float x = (i - (count - 1) * 0.5f) * spacing + (float)(random.NextDouble() - 0.5) * 0.12f;
+                    float top = 1.05f + (float)(random.NextDouble() - 0.5) * 0.14f;
+                    Transform person = new GameObject("Person").transform;
+                    person.SetParent(crowdRoot.transform);
+                    person.position = new Vector3(x, 0f, z);
+
+                    Transform body = GameObject.CreatePrimitive(PrimitiveType.Capsule).transform;
+                    Destroy(body.GetComponent<Collider>());
+                    body.SetParent(person, false);
+                    body.localScale = new Vector3(0.2f, 0.42f, 0.16f);
+                    body.localPosition = new Vector3(0f, top - 0.16f - 0.42f, 0f);
+                    body.GetComponent<Renderer>().material = MakeMaterial(silhouette);
+
+                    Transform head = GameObject.CreatePrimitive(PrimitiveType.Sphere).transform;
+                    Destroy(head.GetComponent<Collider>());
+                    head.SetParent(person, false);
+                    head.localScale = Vector3.one * 0.16f;
+                    head.localPosition = new Vector3(0f, top - 0.08f, 0f);
+                    head.GetComponent<Renderer>().material = MakeMaterial(silhouette);
+
+                    crowdPeople.Add(person);
+                    crowdBaseY.Add(0f);
+                    crowdOffset.Add((float)random.NextDouble() * 0.25f);   // not everyone bounces at exactly the same moment
+                }
+            }
+
+            ApplyStageLights(stageLights);
+        }
+
+        void ApplyStageLights(bool on)
+        {
+            stageRoot.SetActive(on);
+            if (on)
+            {
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.02f, 0.015f, 0.03f);
+                RenderSettings.ambientMode = AmbientMode.Flat;
+                RenderSettings.ambientLight = new Color(0.08f, 0.06f, 0.1f);
+                if (houseLight != null) houseLight.intensity = houseLightIntensity * 0.15f;
+            }
+            else
+            {
+                cam.clearFlags = originalClearFlags;
+                cam.backgroundColor = originalBackground;
+                RenderSettings.ambientMode = originalAmbientMode;
+                RenderSettings.ambientLight = originalAmbientLight;
+                if (houseLight != null) houseLight.intensity = houseLightIntensity;
+            }
+            stageLightsApplied = on;
+        }
+
+        // Called whenever the player hits a drum or a key.
+        void OnPlayerHit(float strength)
+        {
+            if (lightsFlashOnHits) lightPulse = Mathf.Max(lightPulse, 0.4f + 0.6f * strength);
+            crowdEnergy = Mathf.Min(1f, crowdEnergy + 0.15f + 0.15f * strength);
+        }
+
+        void AnimateStage()
+        {
+            if (stageRoot == null) return;
+            if (stageLights != stageLightsApplied) ApplyStageLights(stageLights);
+            if (playerView != playerViewApplied) ApplyCameraView(playerView);
+
+            // Lights: flash on a hit, then fade back.
+            lightPulse = Mathf.MoveTowards(lightPulse, 0f, Time.deltaTime * 3f);
+            for (int i = 0; i < stageSpots.Count; i++)
+                stageSpots[i].intensity = spotBaseIntensity[i] * (1f + 2.5f * lightPulse);
+
+            // Crowd: bounce on every beat. They always bob a little, and bounce higher the more you play.
+            crowdRoot.SetActive(crowd);
+            crowdEnergy = Mathf.MoveTowards(crowdEnergy, 0f, Time.deltaTime * 0.25f);
+            double beatLength = BarLength / 4.0;
+            double beats = (AudioSettings.dspTime - songStartTime) / beatLength;
+            float height = 0.01f + 0.06f * crowdEnergy;
+            for (int i = 0; i < crowdPeople.Count; i++)
+            {
+                float phase = (float)((beats + crowdOffset[i]) % 1.0);
+                float bounce = Mathf.Abs(Mathf.Sin(phase * Mathf.PI)) * height;
+                Vector3 p = crowdPeople[i].position;
+                crowdPeople[i].position = new Vector3(p.x, crowdBaseY[i] + bounce, p.z);
+            }
+        }
+
+        void ApplyCameraView(bool player)
+        {
+            if (player)
+            {
+                // Standing on stage just behind the instruments, looking down at them and out at the crowd.
+                cam.transform.position = new Vector3(0f, 1.6f, -1.3f);
+                cam.transform.LookAt(new Vector3(0f, 0.7f, 1.2f));
+            }
+            else
+            {
+                // The original view, from the audience.
+                cam.transform.position = new Vector3(0f, 1.3f, -1.8f);
+                cam.transform.LookAt(new Vector3(0f, 1.0f, 0f));
+            }
+            playerViewApplied = player;
+        }
+
+        static Transform MakeBox(string name, Vector3 position, Vector3 size, Color color, Transform parent)
+        {
+            Transform t = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
+            t.name = name;
+            Destroy(t.GetComponent<Collider>());
+            t.SetParent(parent);
+            t.position = position;
+            t.localScale = size;
+            t.GetComponent<Renderer>().material = MakeMaterial(color);
+            return t;
         }
 
         // ---------------- v2: Backing beat ----------------
@@ -491,8 +698,6 @@ namespace AirDrums
                 cam.tag = "MainCamera";
                 cam.gameObject.AddComponent<AudioListener>();
             }
-            cam.transform.position = new Vector3(0f, 1.3f, -1.8f);
-            cam.transform.LookAt(new Vector3(0f, 1.0f, 0f));
 
             if (FindFirstObjectByType<Light>() == null)
             {

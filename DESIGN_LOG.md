@@ -85,3 +85,6 @@ it's playing for me, but more like they're playing with me.
 ## v4d — band plays under the drums too — Dec 17
 **Why:** It feels like you're contributing to a band rather than playing an
 isolated instrument, which is the goal.
+
+**Finding (v5):** It's currently from the crowd's perspective. It would be
+better from the player's perspective, looking into the crowd.
