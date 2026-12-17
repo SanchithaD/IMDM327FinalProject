@@ -15,6 +15,9 @@
 //   v5:   club stage styling: dark room with colored stage lights, lights that flash when
 //         you hit, and a crowd that bobs to the beat (more when you play). Each switchable.
 //   v5b:  player's view: the camera stands behind the instruments, looking out at the crowd.
+//   v5c:  feel like you're on a stage: you're up high above the crowd with the stage edge in
+//         front of you, amps and monitors around you, and the crowd raises their hands
+//         when you play hard.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drums, the hand markers, and the sounds itself, and reads hands from
@@ -169,6 +172,9 @@ namespace AirDrums
         readonly List<Transform> crowdPeople = new List<Transform>();
         readonly List<float> crowdBaseY = new List<float>();
         readonly List<float> crowdOffset = new List<float>();
+        readonly List<Transform[]> crowdArms = new List<Transform[]>();   // [left shoulder, right shoulder]
+        readonly List<float> armThreshold = new List<float>();            // how hyped each person needs to be to raise their hands
+        readonly List<float> armRaise = new List<float>();                // 0 = hands down, 1 = hands up
         float lightPulse;                 // 0..1, jumps up on a hit and fades
         float crowdEnergy;                // 0..1, rises as you play and slowly cools off
         bool stageLightsApplied;
@@ -482,9 +488,33 @@ namespace AirDrums
             // The stage the player stands on (the instruments are at its front edge), the audience
             // floor below it, and the club's far wall behind the crowd. The far wall glows a little
             // so the crowd shows up as silhouettes against it.
-            MakeBox("Stage Floor", new Vector3(0f, 0.15f, -0.6f), new Vector3(4.5f, 0.3f, 2.4f), new Color(0.12f, 0.08f, 0.06f), stageRoot.transform);
-            MakeBox("Audience Floor", new Vector3(0f, -0.05f, 3f), new Vector3(9f, 0.1f, 5f), new Color(0.05f, 0.04f, 0.05f), stageRoot.transform);
-            Transform wall = MakeBox("Far Wall", new Vector3(0f, 2f, 5.5f), new Vector3(10f, 4f, 0.1f), new Color(0.05f, 0.03f, 0.08f), stageRoot.transform);
+            // v5c: the stage is 1.5 m above the audience floor, so you look DOWN at the crowd.
+            MakeBox("Stage", new Vector3(0f, -0.45f, -0.6f), new Vector3(4.5f, 1.5f, 2.4f), new Color(0.12f, 0.08f, 0.06f), stageRoot.transform);
+            MakeBox("Audience Floor", new Vector3(0f, -1.25f, 3f), new Vector3(9f, 0.1f, 5f), new Color(0.05f, 0.04f, 0.05f), stageRoot.transform);
+            Transform wall = MakeBox("Far Wall", new Vector3(0f, 0.9f, 5.5f), new Vector3(10f, 4.2f, 0.1f), new Color(0.05f, 0.03f, 0.08f), stageRoot.transform);
+
+            // A glowing strip along the front edge of the stage, so you can see where the stage ends.
+            Transform edge = MakeBox("Stage Edge Light", new Vector3(0f, 0.31f, 0.58f), new Vector3(4.5f, 0.02f, 0.04f), new Color(0.6f, 0.2f, 0.8f), stageRoot.transform);
+            Material edgeMaterial = edge.GetComponent<Renderer>().material;
+            edgeMaterial.EnableKeyword("_EMISSION");
+            edgeMaterial.SetColor("_EmissionColor", new Color(0.9f, 0.3f, 1.2f));
+
+            // v5c: stage gear. Amp stacks on both sides, and floor monitors (wedges) at the front edge
+            // tilted toward you, like a real performer has.
+            Color gear = new Color(0.07f, 0.07f, 0.08f);
+            Color grille = new Color(0.16f, 0.16f, 0.18f);
+            foreach (float side in new[] { -1f, 1f })
+            {
+                MakeBox("Amp Stack", new Vector3(1.4f * side, 0.7f, 0.15f), new Vector3(0.5f, 0.8f, 0.4f), gear, stageRoot.transform);
+                MakeBox("Amp Head", new Vector3(1.4f * side, 1.2f, 0.15f), new Vector3(0.52f, 0.2f, 0.36f), gear, stageRoot.transform);
+
+                Transform monitor = MakeBox("Monitor", new Vector3(0.55f * side, 0.4f, 0.42f), new Vector3(0.42f, 0.2f, 0.28f), gear, stageRoot.transform);
+                monitor.rotation = Quaternion.Euler(30f, 0f, 0f);    // face tilted up toward the player
+                Transform speaker = MakeBox("Monitor Grille", Vector3.zero, new Vector3(0.36f, 0.15f, 0.01f), grille, monitor);
+                speaker.localPosition = new Vector3(0f, 0f, -0.51f);
+                speaker.localRotation = Quaternion.identity;
+                speaker.localScale = new Vector3(0.86f, 0.75f, 0.05f);
+            }
             Material wallMaterial = wall.GetComponent<Renderer>().material;
             wallMaterial.EnableKeyword("_EMISSION");
             wallMaterial.SetColor("_EmissionColor", new Color(0.25f, 0.08f, 0.35f));
@@ -519,7 +549,7 @@ namespace AirDrums
                 for (int i = 0; i < count; i++)
                 {
                     float x = (i - (count - 1) * 0.5f) * spacing + (float)(random.NextDouble() - 0.5) * 0.12f;
-                    float top = 1.05f + (float)(random.NextDouble() - 0.5) * 0.14f;
+                    float top = -0.15f + (float)(random.NextDouble() - 0.5) * 0.14f;   // standing on the audience floor, below the stage
                     Transform person = new GameObject("Person").transform;
                     person.SetParent(crowdRoot.transform);
                     person.position = new Vector3(x, 0f, z);
@@ -537,6 +567,25 @@ namespace AirDrums
                     head.localScale = Vector3.one * 0.16f;
                     head.localPosition = new Vector3(0f, top - 0.08f, 0f);
                     head.GetComponent<Renderer>().material = MakeMaterial(silhouette);
+
+                    // v5c: two arms that hang down, and go up when this person gets hyped.
+                    var arms = new Transform[2];
+                    for (int a = 0; a < 2; a++)
+                    {
+                        Transform shoulder = new GameObject("Shoulder").transform;
+                        shoulder.SetParent(person, false);
+                        shoulder.localPosition = new Vector3(a == 0 ? -0.1f : 0.1f, top - 0.24f, 0f);
+                        Transform arm = GameObject.CreatePrimitive(PrimitiveType.Capsule).transform;
+                        Destroy(arm.GetComponent<Collider>());
+                        arm.SetParent(shoulder, false);
+                        arm.localScale = new Vector3(0.06f, 0.17f, 0.06f);
+                        arm.localPosition = new Vector3(0f, 0.17f, 0f);   // the arm sticks out along the shoulder's "up"
+                        arm.GetComponent<Renderer>().material = MakeMaterial(silhouette);
+                        arms[a] = shoulder;
+                    }
+                    crowdArms.Add(arms);
+                    armThreshold.Add(0.25f + (float)random.NextDouble() * 0.6f);
+                    armRaise.Add(0f);
 
                     crowdPeople.Add(person);
                     crowdBaseY.Add(0f);
@@ -599,6 +648,13 @@ namespace AirDrums
                 float bounce = Mathf.Abs(Mathf.Sin(phase * Mathf.PI)) * height;
                 Vector3 p = crowdPeople[i].position;
                 crowdPeople[i].position = new Vector3(p.x, crowdBaseY[i] + bounce, p.z);
+
+                // v5c: hands go up once the crowd is hyped enough for this person, and come down as it cools.
+                float target = crowdEnergy > armThreshold[i] ? 1f : 0f;
+                armRaise[i] = Mathf.MoveTowards(armRaise[i], target, Time.deltaTime * (target > armRaise[i] ? 4f : 1.5f));
+                float wave = Mathf.Sin((float)beats * Mathf.PI) * 8f * armRaise[i];   // a little sway with the beat
+                crowdArms[i][0].localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(170f, 25f, armRaise[i]) + wave);
+                crowdArms[i][1].localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(-170f, -25f, armRaise[i]) - wave);
             }
         }
 
