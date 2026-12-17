@@ -5,6 +5,9 @@
 //         for the player's snare. Turn "Backing Beat" on/off to compare.
 //   v3:   optional drum kit: drums spread left to right, crash cymbal far right and
 //         higher. Turn "Drum Kit" on/off to compare against the single drum.
+//   v4a:  keyboard (from proposal feedback): same downward hit, but WHERE you hit picks a
+//         key. Keys play a fixed scale, low on the left, high on the right. Sound comes
+//         from the course's FMMidiSynth.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drums, the hand markers, and the sounds itself, and reads hands from
@@ -19,6 +22,7 @@
 //   5. WHERE the hand stopped decides which drum was hit
 
 using System.Collections.Generic;
+using IMDM327.EDMBoids;
 using UnityEngine;
 
 namespace AirDrums
@@ -26,6 +30,11 @@ namespace AirDrums
     [RequireComponent(typeof(HandReceiver))]
     public class AirDrum : MonoBehaviour
     {
+        public enum Instrument { Drums, Keyboard }
+
+        [Header("Instrument")]
+        public Instrument instrument = Instrument.Drums;
+
         [Header("Hit detection (speeds are in webcam-image heights per second)")]
         [Tooltip("The hand must move down at least this fast to count as a swing.")]
         public float minDownSpeed = 0.6f;
@@ -61,6 +70,13 @@ namespace AirDrums
 
         [Tooltip("The crash cymbal only counts if your hand stops above this height (0 = bottom of the camera, 1 = top).")]
         [Range(0f, 1f)] public float crashMinHeight = 0.5f;
+
+        [Header("v4a: Keyboard")]
+        [Tooltip("The lowest key's note, as a MIDI note number. 60 = middle C.")]
+        public int keyRoot = 60;
+
+        [Tooltip("How many keys across the camera.")]
+        [Range(3, 12)] public int keyCount = 8;
 
         // Where the webcam image is drawn in the 3D scene (meters)
         const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f;
@@ -100,6 +116,10 @@ namespace AirDrums
         string lastDrumName = "-";
         float lastPacketRealtime = -10f;
 
+        // v4a: keyboard
+        FMMidiSynth synth;
+        readonly List<Drum> keys = new List<Drum>();   // each key reuses the Drum class: a zone + a shape that flashes
+
         // Backing beat
         AudioClip kickClip, hiHatClip;
         AudioSource[] backingSources;
@@ -123,6 +143,14 @@ namespace AirDrums
                 backingSources[i].playOnAwake = false;
             }
 
+            // v4a: the course's FM synth makes the keyboard sound. It goes on its own object because
+            // it generates sound through that object's AudioSource.
+            synth = new GameObject("Keyboard Synth").AddComponent<FMMidiSynth>();
+            synth.transform.SetParent(transform);
+            synth.midiRelativePath = "";          // no song file: it only plays what we send it
+            synth.boidsAffectAudio = false;       // no boids in this project
+            synth.lead.SetPreset(FMMidiSynth.Instrument.ElectricPiano);
+
             BuildScene();
         }
 
@@ -140,9 +168,13 @@ namespace AirDrums
             MoveMarker(right);
             RunBackingBeat();
 
-            // Show the single drum OR the kit, depending on the checkbox.
-            singleDrum.transform.gameObject.SetActive(!drumKit);
-            foreach (Drum d in kit) d.transform.gameObject.SetActive(drumKit);
+            // Show the single drum, the kit, or the keyboard, depending on the Inspector.
+            bool drums = instrument == Instrument.Drums;
+            singleDrum.transform.gameObject.SetActive(drums && !drumKit);
+            foreach (Drum d in kit) d.transform.gameObject.SetActive(drums && drumKit);
+            if (keys.Count != keyCount) BuildKeys();
+            foreach (Drum k in keys) k.transform.gameObject.SetActive(!drums);
+            foreach (Drum k in keys) AnimateDrum(k);
 
             // The single drum follows the Drum Width slider.
             singleDrum.xMin = 0.5f - drumWidth * 0.5f;
@@ -163,8 +195,7 @@ namespace AirDrums
                 // If the hand vanishes mid-swing, count it as a hit instead of throwing it away.
                 if (hand.swinging)
                 {
-                    Drum d = DrumAt(hand.x, hand.y);
-                    if (d != null) PlayHit(d, Strength(hand.peak));
+                    Hit(hand.x, hand.y, Strength(hand.peak));
                     hand.lastHitTime = s.time;
                 }
                 // Then forget its motion so the jump back in isn't read as a new swing.
@@ -219,14 +250,24 @@ namespace AirDrums
                 hand.swinging = false;
                 hand.lastHitTime = time;
 
-                // Step 5: where the hand stopped decides which drum it hit (if any).
-                Drum d = DrumAt(hand.x, hand.y);
-                if (d != null) PlayHit(d, Strength(hand.peak));   // Step 4: how hard
+                // Step 4 (how hard) and Step 5 (where): play whatever is under the hand.
+                Hit(hand.x, hand.y, Strength(hand.peak));
             }
         }
 
         // 0 = barely a swing, 1 = hardest hit
         float Strength(float peakSpeed) => Mathf.InverseLerp(minDownSpeed, hardestHitSpeed, peakSpeed);
+
+        void Hit(float x, float y, float strength)
+        {
+            if (instrument == Instrument.Keyboard)
+            {
+                PlayKey(x, strength);
+                return;
+            }
+            Drum d = DrumAt(x, y);
+            if (d != null) PlayHit(d, strength);
+        }
 
         Drum DrumAt(float x, float y)
         {
@@ -244,6 +285,55 @@ namespace AirDrums
             hitCount++;
             lastStrength = strength;
             lastDrumName = drum.name;
+        }
+
+        // ---------------- v4a: Keyboard ----------------
+        //
+        // Each key plays one fixed note of the major scale (do-re-mi-fa-sol-la-ti-do),
+        // low on the left and high on the right, like a real keyboard.
+
+        static readonly int[] MajorScale = { 0, 2, 4, 5, 7, 9, 11 };   // half steps above the root
+
+        int KeyNote(int key) => keyRoot + MajorScale[key % 7] + 12 * (key / 7);
+
+        void PlayKey(float x, float strength)
+        {
+            int key = Mathf.Clamp((int)(x * keyCount), 0, keyCount - 1);
+            float velocity = hitStrengthControlsVolume ? Mathf.Lerp(0.35f, 1f, strength) : 0.8f;
+            int note = KeyNote(key);
+            synth.PlayNote(note, velocity, FMMidiSynth.SynthRole.Lead, 0.4f);
+
+            keys[key].flash = Mathf.Max(keys[key].flash, 0.4f + 0.6f * strength);
+            hitCount++;
+            lastStrength = strength;
+            lastDrumName = $"Key {key + 1} ({NoteName(note)})";
+        }
+
+        static readonly string[] NoteNames = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        static string NoteName(int midi) => NoteNames[((midi % 12) + 12) % 12];
+
+        void BuildKeys()
+        {
+            foreach (Drum k in keys) Destroy(k.transform.gameObject);
+            keys.Clear();
+            float width = 1f / keyCount;
+            for (int i = 0; i < keyCount; i++)
+            {
+                Drum k = new Drum
+                {
+                    name = $"Key {i + 1}", xMin = i * width, xMax = (i + 1) * width, height = 0.33f,
+                    diameter = width * AreaWidth * 0.85f, thickness = 0.06f,
+                    color = new Color(0.92f, 0.92f, 0.95f),
+                };
+                k.transform = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
+                k.transform.name = k.name;
+                Destroy(k.transform.GetComponent<Collider>());
+                k.material = MakeMaterial(k.color);
+                k.transform.GetComponent<Renderer>().material = k.material;
+                float centerX = (k.xMin + k.xMax) * 0.5f;
+                k.transform.position = new Vector3((centerX - 0.5f) * AreaWidth, AreaBottom + k.height * AreaHeight, 0f);
+                keys.Add(k);
+            }
         }
 
         // ---------------- v2: Backing beat ----------------
@@ -380,7 +470,8 @@ namespace AirDrums
             d.flash = Mathf.MoveTowards(d.flash, 0f, Time.deltaTime * 4f);
             d.material.color = Color.Lerp(d.color, Color.white, d.flash * 0.8f);
             float squash = 1f - 0.35f * d.flash;
-            d.transform.localScale = new Vector3(d.diameter, d.thickness * squash, d.diameter);
+            float depth = keys.Contains(d) ? 0.35f : d.diameter;   // keys are long boxes, drums are round
+            d.transform.localScale = new Vector3(d.diameter, d.thickness * squash, depth);
         }
 
         Transform MakeMarker(string name, Color color)
@@ -521,7 +612,8 @@ namespace AirDrums
         void OnGUI()
         {
             bool connected = Time.realtimeSinceStartup - lastPacketRealtime < 1f;
-            string mode = (drumKit ? "Drum kit" : "Single drum") + (backingBeat ? " + backing beat" : "");
+            string mode = instrument == Instrument.Keyboard ? "Keyboard" : (drumKit ? "Drum kit" : "Single drum");
+            mode += backingBeat ? " + backing beat" : "";
             string status = connected
                 ? $"{mode}    Hits: {hitCount}    Last: {lastDrumName} ({lastStrength:0.00})"
                 : "Waiting for hand_tracker.py ... (run: python HandTracker/hand_tracker.py)";

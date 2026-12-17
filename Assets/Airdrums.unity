@@ -282,7 +282,11 @@ MonoBehaviour:
   cooldown: 0.12
   drumWidth: 0.5
   hitStrengthControlsVolume: 1
-  drumClip: {fileID: 0}
+  backingBeat: 1
+  bpm: 100
+  backingVolume: 0.6
+  drumKit: 1
+  crashMinHeight: 0.5
 --- !u!114 &764944947
 MonoBehaviour:
   m_ObjectHideFlags: 0
