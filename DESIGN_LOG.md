@@ -68,3 +68,11 @@ cymbal crash adds to the realism of a real drum set.
 ## v4a — keyboard — Dec 17
 **Decision:** A row of 8 flat rectangular keys that can be pressed and produce
 sound, one for each note of the scale. The player chooses a note by where they hit.
+**Test results (v4a):** It just sounds like a normal scale.
+
+## v4b — keys follow the chord progression — Dec 17
+**Decision:** The keys change notes to match the song's current chord.
+**Why:** So it feels like you are actually playing the song.
+
+**Test results (v4b):** It's hard to tell. I can only play a single note at a
+time, and I can't tell the chord or the progression.

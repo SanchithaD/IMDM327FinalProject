@@ -6,8 +6,11 @@
 //   v3:   optional drum kit: drums spread left to right, crash cymbal far right and
 //         higher. Turn "Drum Kit" on/off to compare against the single drum.
 //   v4a:  keyboard (from proposal feedback): same downward hit, but WHERE you hit picks a
-//         key. Keys play a fixed scale, low on the left, high on the right. Sound comes
-//         from the course's FMMidiSynth.
+//         key, low on the left. Sound comes from the course's FMMidiSynth.
+//   v4b:  the keys follow a chord progression: every key plays a note from the chord
+//         that's currently playing, so random playing still fits the song.
+//   v4c:  the band carries the chords so you can hear them: a soft chord pad and a bass
+//         line, each with its own on/off switch (they play when Backing Beat is on).
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drums, the hand markers, and the sounds itself, and reads hands from
@@ -71,12 +74,24 @@ namespace AirDrums
         [Tooltip("The crash cymbal only counts if your hand stops above this height (0 = bottom of the camera, 1 = top).")]
         [Range(0f, 1f)] public float crashMinHeight = 0.5f;
 
-        [Header("v4a: Keyboard")]
-        [Tooltip("The lowest key's note, as a MIDI note number. 60 = middle C.")]
+        public enum Progression { I_V_vi_IV, I_IV_V_IV, vi_IV_I_V }
+
+        [Header("v4: Keyboard")]
+        [Tooltip("The chords that repeat, one per bar. Roman numerals = which step of the key each chord starts on.")]
+        public Progression progression = Progression.I_V_vi_IV;
+
+        [Tooltip("The song's key, as a MIDI note number. 60 = C.")]
         public int keyRoot = 60;
 
         [Tooltip("How many keys across the camera.")]
         [Range(3, 12)] public int keyCount = 8;
+
+        [Header("v4c: Band plays the chords (keyboard + backing beat)")]
+        [Tooltip("A soft, held chord each bar, so you can hear the progression.")]
+        public bool chordPad = true;
+
+        [Tooltip("The bass plays each chord's lowest note on every beat.")]
+        public bool bassLine = true;
 
         // Where the webcam image is drawn in the 3D scene (meters)
         const float AreaWidth = 1.6f, AreaHeight = 1.2f, AreaBottom = 0.4f;
@@ -116,9 +131,11 @@ namespace AirDrums
         string lastDrumName = "-";
         float lastPacketRealtime = -10f;
 
-        // v4a: keyboard
+        // v4: keyboard
         FMMidiSynth synth;
         readonly List<Drum> keys = new List<Drum>();   // each key reuses the Drum class: a zone + a shape that flashes
+        double songStartTime;      // audio-clock time when bar 1 begins; chords and beat both count from here
+        int lastBeat = -1;
 
         // Backing beat
         AudioClip kickClip, hiHatClip;
@@ -143,14 +160,16 @@ namespace AirDrums
                 backingSources[i].playOnAwake = false;
             }
 
-            // v4a: the course's FM synth makes the keyboard sound. It goes on its own object because
+            // v4: the course's FM synth makes the keyboard sound. It goes on its own object because
             // it generates sound through that object's AudioSource.
             synth = new GameObject("Keyboard Synth").AddComponent<FMMidiSynth>();
             synth.transform.SetParent(transform);
             synth.midiRelativePath = "";          // no song file: it only plays what we send it
             synth.boidsAffectAudio = false;       // no boids in this project
             synth.lead.SetPreset(FMMidiSynth.Instrument.ElectricPiano);
+            synth.pad.SetPreset(FMMidiSynth.Instrument.Pad);
 
+            songStartTime = AudioSettings.dspTime + 0.2;
             BuildScene();
         }
 
@@ -175,6 +194,14 @@ namespace AirDrums
             if (keys.Count != keyCount) BuildKeys();
             foreach (Drum k in keys) k.transform.gameObject.SetActive(!drums);
             foreach (Drum k in keys) AnimateDrum(k);
+
+            // v4c: the band plays the chords when the keyboard and backing beat are on.
+            int beat = CurrentBeat();
+            if (beat != lastBeat)
+            {
+                lastBeat = beat;
+                if (!drums && backingBeat) PlayBand(beat);
+            }
 
             // The single drum follows the Drum Width slider.
             singleDrum.xMin = 0.5f - drumWidth * 0.5f;
@@ -287,20 +314,59 @@ namespace AirDrums
             lastDrumName = drum.name;
         }
 
-        // ---------------- v4a: Keyboard ----------------
+        // ---------------- v4: Keyboard and chords ----------------
         //
-        // Each key plays one fixed note of the major scale (do-re-mi-fa-sol-la-ti-do),
-        // low on the left and high on the right, like a real keyboard.
+        // A chord is three notes that sound good together: the ROOT, the THIRD (3 or 4 steps
+        // up, which makes it sound happy/major or sad/minor) and the FIFTH (7 steps up).
+        // A progression is a short list of chords that repeats, one chord per bar.
+        // With C as the key, I_V_vi_IV is C - G - Am - F, a progression used in countless rock songs.
+        //
+        // The keys never play a fixed note. Each key plays a note FROM THE CURRENT CHORD,
+        // low on the left and high on the right, so whatever key the player hits fits the music.
 
-        static readonly int[] MajorScale = { 0, 2, 4, 5, 7, 9, 11 };   // half steps above the root
+        struct Chord { public int root; public bool minor; }   // root = steps above the key
 
-        int KeyNote(int key) => keyRoot + MajorScale[key % 7] + 12 * (key / 7);
+        Chord[] ChordsFor(Progression p)
+        {
+            switch (p)
+            {
+                case Progression.I_IV_V_IV:
+                    return new[] { new Chord { root = 0 }, new Chord { root = 5 }, new Chord { root = 7 }, new Chord { root = 5 } };
+                case Progression.vi_IV_I_V:
+                    return new[] { new Chord { root = 9, minor = true }, new Chord { root = 5 }, new Chord { root = 0 }, new Chord { root = 7 } };
+                default: // I_V_vi_IV
+                    return new[] { new Chord { root = 0 }, new Chord { root = 7 }, new Chord { root = 9, minor = true }, new Chord { root = 5 } };
+            }
+        }
+
+        double BarLength => 4.0 * 60.0 / bpm;   // 4 beats per bar
+
+        int CurrentBar() => Mathf.Max(0, (int)((AudioSettings.dspTime - songStartTime) / BarLength));
+
+        int CurrentBeat() => Mathf.Max(0, (int)((AudioSettings.dspTime - songStartTime) / (BarLength / 4.0)));
+
+        Chord CurrentChord()
+        {
+            Chord[] chords = ChordsFor(progression);
+            return chords[CurrentBar() % chords.Length];
+        }
+
+        // The notes of a chord, counted in half steps above its root.
+        static int[] ChordTones(Chord c) => new[] { 0, c.minor ? 3 : 4, 7 };
+
+        int KeyNote(int key, Chord c)
+        {
+            int[] tones = ChordTones(c);
+            int octave = key / tones.Length;
+            int tone = tones[key % tones.Length];
+            return keyRoot - 12 + c.root + tone + 12 * octave;   // starts one octave below the key
+        }
 
         void PlayKey(float x, float strength)
         {
             int key = Mathf.Clamp((int)(x * keyCount), 0, keyCount - 1);
             float velocity = hitStrengthControlsVolume ? Mathf.Lerp(0.35f, 1f, strength) : 0.8f;
-            int note = KeyNote(key);
+            int note = KeyNote(key, CurrentChord());
             synth.PlayNote(note, velocity, FMMidiSynth.SynthRole.Lead, 0.4f);
 
             keys[key].flash = Mathf.Max(keys[key].flash, 0.4f + 0.6f * strength);
@@ -309,8 +375,25 @@ namespace AirDrums
             lastDrumName = $"Key {key + 1} ({NoteName(note)})";
         }
 
+        // v4c: on every beat the bass plays the chord's root (its lowest, "home" note), two
+        // octaves down. On the first beat of each bar the pad also plays the whole chord,
+        // held for the bar. Both follow the same progression as the keys.
+        void PlayBand(int beat)
+        {
+            Chord c = ChordsFor(progression)[(beat / 4) % 4];
+            float beatLength = (float)(BarLength / 4.0);
+
+            if (bassLine)
+                synth.PlayNote(keyRoot - 24 + c.root, backingVolume * 0.9f, FMMidiSynth.SynthRole.Bass, beatLength * 0.8f);
+
+            if (chordPad && beat % 4 == 0)
+                foreach (int tone in ChordTones(c))
+                    synth.PlayNote(keyRoot - 12 + c.root + tone, backingVolume * 0.6f, FMMidiSynth.SynthRole.Pad, (float)BarLength * 0.95f);
+        }
+
         static readonly string[] NoteNames = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         static string NoteName(int midi) => NoteNames[((midi % 12) + 12) % 12];
+        string ChordName(Chord c) => NoteName(keyRoot + c.root) + (c.minor ? "m" : "");
 
         void BuildKeys()
         {
@@ -325,15 +408,20 @@ namespace AirDrums
                     diameter = width * AreaWidth * 0.85f, thickness = 0.06f,
                     color = new Color(0.92f, 0.92f, 0.95f),
                 };
-                k.transform = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
-                k.transform.name = k.name;
-                Destroy(k.transform.GetComponent<Collider>());
-                k.material = MakeMaterial(k.color);
-                k.transform.GetComponent<Renderer>().material = k.material;
-                float centerX = (k.xMin + k.xMax) * 0.5f;
-                k.transform.position = new Vector3((centerX - 0.5f) * AreaWidth, AreaBottom + k.height * AreaHeight, 0f);
+                MakeKey(k);
                 keys.Add(k);
             }
+        }
+
+        void MakeKey(Drum k)
+        {
+            k.transform = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
+            k.transform.name = k.name;
+            Destroy(k.transform.GetComponent<Collider>());
+            k.material = MakeMaterial(k.color);
+            k.transform.GetComponent<Renderer>().material = k.material;
+            float centerX = (k.xMin + k.xMax) * 0.5f;
+            k.transform.position = new Vector3((centerX - 0.5f) * AreaWidth, AreaBottom + k.height * AreaHeight, 0f);
         }
 
         // ---------------- v2: Backing beat ----------------
@@ -357,15 +445,17 @@ namespace AirDrums
             }
 
             double now = AudioSettings.dspTime;
+            double stepLength = 60.0 / bpm / 2.0;   // one eighth note, in seconds
             if (!backingWasOn)
             {
-                // Just switched on: start a new bar shortly from now.
-                nextStepTime = now + 0.1;
-                step = 0;
+                // Just switched on: join in on the next eighth note of the song's clock,
+                // so the beat lines up with the chord changes.
+                long stepIndex = (long)System.Math.Ceiling((now + 0.05 - songStartTime) / stepLength);
+                if (stepIndex < 0) stepIndex = 0;
+                nextStepTime = songStartTime + stepIndex * stepLength;
+                step = (int)(stepIndex % 8);
                 backingWasOn = true;
             }
-
-            double stepLength = 60.0 / bpm / 2.0;   // one eighth note, in seconds
             const double lookAhead = 0.1;            // schedule anything due in the next 0.1 s
 
             while (nextStepTime < now + lookAhead)
@@ -612,7 +702,9 @@ namespace AirDrums
         void OnGUI()
         {
             bool connected = Time.realtimeSinceStartup - lastPacketRealtime < 1f;
-            string mode = instrument == Instrument.Keyboard ? "Keyboard" : (drumKit ? "Drum kit" : "Single drum");
+            string mode = instrument == Instrument.Keyboard
+                ? $"Keyboard (chord: {ChordName(CurrentChord())})"
+                : (drumKit ? "Drum kit" : "Single drum");
             mode += backingBeat ? " + backing beat" : "";
             string status = connected
                 ? $"{mode}    Hits: {hitCount}    Last: {lastDrumName} ({lastStrength:0.00})"
