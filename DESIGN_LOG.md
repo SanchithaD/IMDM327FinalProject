@@ -76,3 +76,12 @@ sound, one for each note of the scale. The player chooses a note by where they h
 
 **Test results (v4b):** It's hard to tell. I can only play a single note at a
 time, and I can't tell the chord or the progression.
+
+## v4c — band plays the chords — Dec 17
+**Decision:** Keep both the chord pad and the bass line.
+**Test results:** I liked the combination of both the best. It doesn't feel like
+it's playing for me, but more like they're playing with me.
+
+## v4d — band plays under the drums too — Dec 17
+**Why:** It feels like you're contributing to a band rather than playing an
+isolated instrument, which is the goal.

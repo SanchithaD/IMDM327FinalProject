@@ -200,7 +200,7 @@ namespace AirDrums
             if (beat != lastBeat)
             {
                 lastBeat = beat;
-                if (!drums && backingBeat) PlayBand(beat);
+                if (backingBeat) PlayBand(beat);
             }
 
             // The single drum follows the Drum Width slider.
