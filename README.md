@@ -4,7 +4,7 @@
 
 ## Concept
 
-My idea is a VR rock band experience. This is personal to me because I've been getting into hardcore rock music and like to fantasize about playing in a band. I want to bring my pretend band to something actually experiential: doing pretend drumming and guitar riffs and producing real music in a fun, interactive way.
+My idea is an immersive rock band experience. This is personal to me because I've been getting into hardcore rock music and like to fantasize about playing in a band. I want to bring my pretend band to something actually experiential: doing pretend drumming and guitar riffs and producing real music in a fun, interactive way.
 
 This isn't meant to be a learning game or about how to do it right. It's mostly about having an interactive system that feels fun, like when you play air guitar or pretend to play drums.
 
@@ -26,15 +26,6 @@ The first version of this project (`Assets/VRRockBand/`, committed Dec 7) was bu
 | v2 | *Decided after testing v1* | | Planned |
 | v3 | *Decided after testing v2* | | Planned |
 
-## How I Test It
-
-2–3 people try each version. I don't explain the gestures first. I watch for:
-
-- **Not feeling like they're playing:** they stop moving or flail randomly to see if the music changes, their movements get smaller, or they say things like "is it even listening to me?"
-- **Feeling like they're playing:** they lean in, hit harder on purpose, react when a big hit lands loud, or say "that was me!"
-
-After each version I ask: *Did that feel like you were playing, or like it was playing for you?*
-
 ## How to Run
 
 Unity 6 (6000.3), Python 3.10 or newer, and a webcam.
@@ -51,15 +42,7 @@ Unity 6 (6000.3), Python 3.10 or newer, and a webcam.
 3. In Unity, open `Assets/AirDrums/AirDrums.unity` and press Play.
 4. Stand back so the camera sees your hands, and air-drum downward over the middle of the screen.
 
-## Demo
-
-*[Add: representative image(s) and ~3 minute demo video]*
-
-## Repository Structure
-
-```
-Assets/AirDrums/      Rebuild (Dec 13 onward)
-HandTracker/          Webcam hand tracking (MediaPipe), sends hand positions to Unity
-Assets/VRRockBand/    Original version (Dec 7)
-DESIGN_LOG.md         Every design decision, alternatives, and test results
-```
+## Images
+<img width="737" height="876" alt="Screenshot 2026-12-18 at 4 36 02 PM" src="https://github.com/user-attachments/assets/ffcf66bb-590d-4aef-9234-c9e46424acc7" />
+<img width="721" height="874" alt="Screenshot 2026-12-18 at 4 36 33 PM" src="https://github.com/user-attachments/assets/35f155c7-dc53-437c-9fc6-d0c847f53f4e" />
+<img width="731" height="890" alt="Screenshot 2026-12-18 at 4 36 49 PM" src="https://github.com/user-attachments/assets/73dcfb69-e4ed-4958-863a-0ee3823029ac" />
