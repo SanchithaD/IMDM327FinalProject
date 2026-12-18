@@ -18,6 +18,9 @@
 //   v5c:  feel like you're on a stage: you're up high above the crowd with the stage edge in
 //         front of you, amps and monitors around you, and the crowd raises their hands
 //         when you play hard.
+//   v6:   heavier, metal backing: double kick on every half-beat, distorted power chords
+//         that chug on every half-beat (instead of the soft pad), and a crash on beat 1 of
+//         every bar. Each switchable.
 //
 // Setup: new scene -> empty GameObject -> Add Component -> AirDrum -> press Play.
 // It builds the drums, the hand markers, and the sounds itself, and reads hands from
@@ -58,6 +61,7 @@ namespace AirDrums
 
         [Tooltip("Minimum time between two hits from the same hand (seconds), so one swing can't count twice.")]
         public float cooldown = 0.12f;
+        public float referencePalmSize = 0.3f;
 
         [Header("Single drum (v1/v2)")]
         [Tooltip("How much of the webcam image's width counts as 'over the drum' (centered).")]
@@ -101,6 +105,16 @@ namespace AirDrums
         [Tooltip("The bass plays each chord's lowest note on every beat.")]
         public bool bassLine = true;
 
+        [Header("v6: Metal backing")]
+        [Tooltip("The kick drum hits on every half-beat instead of beats 1 and 3.")]
+        public bool doubleKick = true;
+
+        [Tooltip("Distorted power chords (root + fifth + octave) chug on every half-beat, instead of the soft pad.")]
+        public bool powerChords = true;
+
+        [Tooltip("A crash cymbal on beat 1 of every bar.")]
+        public bool crashOnBar = true;
+
         [Header("v5: Club stage")]
         [Tooltip("Dark room with colored stage lights.")]
         public bool stageLights = true;
@@ -138,7 +152,7 @@ namespace AirDrums
         {
             public Transform marker;
             public bool tracked, hasPrevious, swinging;
-            public float x, y, previousY, downSpeed, peak;
+            public float x, y, previousY, downSpeed, peak, palmSize;
             public double previousTime, lastHitTime = -10;
         }
 
@@ -156,7 +170,10 @@ namespace AirDrums
         FMMidiSynth synth;
         readonly List<Drum> keys = new List<Drum>();   // each key reuses the Drum class: a zone + a shape that flashes
         double songStartTime;      // audio-clock time when bar 1 begins; chords and beat both count from here
-        int lastBeat = -1;
+        int lastEighth = -1;
+        AudioClip backingCrashClip;
+        AudioSource crashSource;   // its own source, so the long crash never gets cut off by the beat
+        bool? powerChordSoundApplied;
 
         // v5: club stage
         Camera cam;
@@ -195,6 +212,10 @@ namespace AirDrums
             audioSource.playOnAwake = false;
 
             kickClip = MakeKickSound();
+            backingCrashClip = MakeCrashSound();
+            crashSource = gameObject.AddComponent<AudioSource>();
+            crashSource.playOnAwake = false;
+            crashSource.clip = backingCrashClip;
             hiHatClip = MakeHiHatSound();
             backingSources = new AudioSource[8];
             for (int i = 0; i < backingSources.Length; i++)
@@ -239,12 +260,13 @@ namespace AirDrums
             foreach (Drum k in keys) k.transform.gameObject.SetActive(!drums);
             foreach (Drum k in keys) AnimateDrum(k);
 
-            // v4c: the band plays the chords when the keyboard and backing beat are on.
-            int beat = CurrentBeat();
-            if (beat != lastBeat)
+            // v4c/v6: the band plays the chords when the backing beat is on, counted in half-beats.
+            if (powerChords != powerChordSoundApplied) ApplyChordSound();
+            int eighth = CurrentEighth();
+            if (eighth != lastEighth)
             {
-                lastBeat = beat;
-                if (backingBeat) PlayBand(beat);
+                lastEighth = eighth;
+                if (backingBeat) PlayBand(eighth);
             }
 
             // The single drum follows the Drum Width slider.
@@ -278,6 +300,8 @@ namespace AirDrums
             hand.tracked = true;
             hand.x = s.x;
             hand.y = s.y;
+            if (s.palmSize > 0.01f)
+                hand.palmSize = hand.palmSize <= 0f ? s.palmSize : Mathf.Lerp(hand.palmSize, s.palmSize, 0.2f);
 
             if (hand.hasPrevious)
             {
@@ -285,6 +309,8 @@ namespace AirDrums
                 if (dt > 0.001 && dt < 0.25)
                 {
                     float rawDownSpeed = (hand.previousY - s.y) / (float)dt;   // positive = moving down
+                    if (hand.palmSize > 0.01f)
+                        rawDownSpeed *= referencePalmSize / hand.palmSize;
                     // Smooth a little, because webcam tracking jitters.
                     hand.downSpeed = Mathf.Lerp(hand.downSpeed, rawDownSpeed, 0.6f);
                     DetectHit(hand, s.time);
@@ -389,7 +415,7 @@ namespace AirDrums
 
         int CurrentBar() => Mathf.Max(0, (int)((AudioSettings.dspTime - songStartTime) / BarLength));
 
-        int CurrentBeat() => Mathf.Max(0, (int)((AudioSettings.dspTime - songStartTime) / (BarLength / 4.0)));
+        int CurrentEighth() => Mathf.Max(0, (int)((AudioSettings.dspTime - songStartTime) / (BarLength / 8.0)));
 
         Chord CurrentChord()
         {
@@ -425,17 +451,53 @@ namespace AirDrums
         // v4c: on every beat the bass plays the chord's root (its lowest, "home" note), two
         // octaves down. On the first beat of each bar the pad also plays the whole chord,
         // held for the bar. Both follow the same progression as the keys.
-        void PlayBand(int beat)
+        // v6: with Power Chords on, the soft pad is replaced by short, gritty power chords on
+        // every half-beat (the "chug" of a metal rhythm guitar).
+        void PlayBand(int eighth)
         {
-            Chord c = ChordsFor(progression)[(beat / 4) % 4];
-            float beatLength = (float)(BarLength / 4.0);
+            Chord c = ChordsFor(progression)[(eighth / 8) % 4];
+            float eighthLength = (float)(BarLength / 8.0);
+            bool onTheBeat = eighth % 2 == 0;
 
-            if (bassLine)
-                synth.PlayNote(keyRoot - 24 + c.root, backingVolume * 0.9f, FMMidiSynth.SynthRole.Bass, beatLength * 0.8f);
+            if (bassLine && onTheBeat)
+                synth.PlayNote(keyRoot - 24 + c.root, backingVolume * 0.9f, FMMidiSynth.SynthRole.Bass, eighthLength * 1.6f);
 
-            if (chordPad && beat % 4 == 0)
+            if (powerChords)
+            {
+                // A power chord is only the root and the fifth (plus the root again an octave up).
+                // With no third, it's neither happy nor sad, which is why it sounds so heavy and works
+                // over any chord. Accents on the beat make it chug.
+                float accent = onTheBeat ? 1f : 0.7f;
+                foreach (int tone in new[] { 0, 7, 12 })
+                    synth.PlayNote(keyRoot - 24 + c.root + tone, backingVolume * 0.7f * accent, FMMidiSynth.SynthRole.Pad, eighthLength * 0.75f);
+            }
+            else if (chordPad && eighth % 8 == 0)
+            {
                 foreach (int tone in ChordTones(c))
                     synth.PlayNote(keyRoot - 12 + c.root + tone, backingVolume * 0.6f, FMMidiSynth.SynthRole.Pad, (float)BarLength * 0.95f);
+            }
+        }
+
+        // v6: the Pad voice doubles as the rhythm guitar. For power chords it gets a gritty FM
+        // sound: a high modulation index adds lots of buzzing overtones, close to distortion,
+        // with a fast attack and short release so each chug is tight.
+        void ApplyChordSound()
+        {
+            if (powerChords)
+            {
+                synth.pad.modulatorRatio = 1f;
+                synth.pad.modulationIndex = 9f;
+                synth.pad.amplitude = 0.22f;
+                synth.pad.attackSeconds = 0.003f;
+                synth.pad.decaySeconds = 0.15f;
+                synth.pad.sustain = 0.55f;
+                synth.pad.releaseSeconds = 0.06f;
+            }
+            else
+            {
+                synth.pad.SetPreset(FMMidiSynth.Instrument.Pad);
+            }
+            powerChordSoundApplied = powerChords;
         }
 
         static readonly string[] NoteNames = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -725,8 +787,15 @@ namespace AirDrums
             {
                 bool onTheBeat = step % 2 == 0;
                 ScheduleBacking(hiHatClip, nextStepTime, backingVolume * (onTheBeat ? 0.5f : 0.3f));
-                if (step == 0 || step == 4)          // beats 1 and 3
+                if (doubleKick)                      // v6: every half-beat, the metal "double kick"
+                    ScheduleBacking(kickClip, nextStepTime, backingVolume * (onTheBeat ? 1f : 0.8f));
+                else if (step == 0 || step == 4)     // beats 1 and 3
                     ScheduleBacking(kickClip, nextStepTime, backingVolume);
+                if (crashOnBar && step == 0)         // v6: crash on beat 1 of every bar
+                {
+                    crashSource.volume = backingVolume * 0.5f;
+                    crashSource.PlayScheduled(nextStepTime);
+                }
 
                 nextStepTime += stepLength;
                 step = (step + 1) % 8;
@@ -973,8 +1042,12 @@ namespace AirDrums
             GUI.Label(new Rect(12, 12, 800, 24), status);
             if (connected)
                 GUI.Label(new Rect(12, 34, 800, 24),
-                    $"Left: {(left.tracked ? $"speed {left.downSpeed:0.0}" : "not visible")}    " +
-                    $"Right: {(right.tracked ? $"speed {right.downSpeed:0.0}" : "not visible")}");
+                    $"Left: {(left.tracked ? $"speed {left.downSpeed:0.0}  palm {left.palmSize:0.00}" : "not visible")}    " +
+                    $"Right: {(right.tracked ? $"speed {right.downSpeed:0.0}  palm {right.palmSize:0.00}" : "not visible")}");
+            // Switch instruments with an on-screen button.
+            string label = instrument == Instrument.Drums ? "Switch to Keyboard" : "Switch to Drums";
+            if (GUI.Button(new Rect(12, 60, 200, 36), label))
+                instrument = instrument == Instrument.Drums ? Instrument.Keyboard : Instrument.Drums;
         }
     }
 }
