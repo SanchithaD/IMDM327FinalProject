@@ -23,6 +23,8 @@ namespace AirDrums
         public bool tracked;   // false = this hand wasn't visible in this frame
         public float x, y;     // 0..1 across the webcam image, y measured up from the bottom
         public double time;    // when the webcam captured the frame (seconds)
+
+        public float palmSize;
     }
 
     public class HandReceiver : MonoBehaviour
@@ -87,7 +89,9 @@ namespace AirDrums
             for (int i = 1; i < parts.Length; i++)
             {
                 string[] f = parts[i].Split(',');
-                if (f.Length != 3 || f[0].Length != 1) continue;
+                if ((f.Length != 3 && f.Length != 4) || f[0].Length != 1) continue;
+                float palm = 0f;
+                if (f.Length == 4) float.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out palm);
                 if (!float.TryParse(f[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)) continue;
                 if (!float.TryParse(f[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float y)) continue;
 
@@ -96,7 +100,7 @@ namespace AirDrums
                 else if (side == 'R') sawRight = true;
                 else continue;
 
-                Samples.Enqueue(new HandSample { side = side, tracked = true, x = x, y = y, time = t });
+                Samples.Enqueue(new HandSample { side = side, tracked = true, x = x, y = y, time = t, palmSize = palm });
             }
 
             // Tell AirDrums which hands disappeared, so it doesn't measure speed across the gap.

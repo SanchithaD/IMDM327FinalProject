@@ -102,7 +102,11 @@ def main():
                 continue
             seen.add(side)
             p = landmarks[PALM]
-            parts.append(f"{side},{p.x:.4f},{1.0 - p.y:.4f}")
+            wrist = landmarks[0]
+            dx = (p.x - wrist.x) * w
+            dy = (p.y - wrist.y) * h
+            palm_size = ((dx * dx + dy * dy) ** 0.5) / h
+            parts.append(f"{side},{p.x:.4f},{1.0 - p.y:.4f},{palm_size:.4f}")
             color = (255, 0, 255) if side == "L" else (0, 255, 255)
             cv2.circle(frame, (int(p.x * w), int(p.y * h)), 12, color, -1)
 
